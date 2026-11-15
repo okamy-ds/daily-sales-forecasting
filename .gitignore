@@ -218,3 +218,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Generated heavy datasets & figures
+data/raw/*.csv
+data/processed/*.csv    
