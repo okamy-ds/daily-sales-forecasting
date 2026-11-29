@@ -3,7 +3,7 @@ import yaml
 
 from src.generator import run_generator
 from src.etl_eda import run_etl_eda
-# from src.features_baselines import run_features_baselines
+from src.features_baselines import run_features_baselines
 # from src.models import run_models
 # from src.evaluation import run_evaluation
 
@@ -23,8 +23,8 @@ def main() -> None:
     print("[2/5] Сборка дневной витрины и EDA...")
     run_etl_eda(config)
 
-    # print("[3/5] Генерация признаков и базовых прогнозов...")
-    # run_features_baselines(config)
+    print("[3/5] Генерация признаков и базовых прогнозов...")
+    run_features_baselines(config)
 
     # print("[4/5] Обучение моделей и скользящая валидация...")
     # run_models(config)
