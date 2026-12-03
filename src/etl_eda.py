@@ -9,7 +9,8 @@ from pathlib import Path
 
 def run_etl_eda(config: dict) -> pd.DataFrame:
     mode = config['mode']
-    base_dir = Path(config['paths'][f'{mode}_dir'])
+    dir_key = 'sample_dir' if mode == 'sample' else 'raw_dir'
+    base_dir = Path(config['paths'][dir_key])
     processed_dir = Path(config['paths']['processed_dir'])
     figures_dir = Path(config['paths']['figures_dir'])
     
