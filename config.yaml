@@ -22,6 +22,7 @@ paths:
   sample_dir: "data/sample"
   raw_dir: "data/raw"
   processed_dir: "data/processed"
+  reports_dir: "reports"
   figures_dir: "reports/figures"
 
 closures:
