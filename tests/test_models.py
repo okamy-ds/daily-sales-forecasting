@@ -1,3 +1,4 @@
+import json
 from collections import Counter
 from pathlib import Path
 import sys
@@ -25,7 +26,8 @@ def config(tmp_path):
             'test_start': '2024-04-01',
         },
         'paths': {'processed_dir': str(processed),
-                  'figures_dir': str(tmp_path / 'reports' / 'figures')},
+                  'reports_dir': str(tmp_path / 'metrics'),
+                  'figures_dir': str(tmp_path / 'figures')},
     }
 
 
@@ -45,8 +47,12 @@ def prepare(config, daily):
 
 
 def report(config):
-    path = Path(config['paths']['figures_dir']).parent / 'models_validation.csv'
+    path = Path(config['paths']['reports_dir']) / 'models_validation.csv'
     return pd.read_csv(path)
+
+
+def selection(config):
+    return json.loads(output_paths(config)[2].read_text(encoding='utf-8'))
 
 
 def test_prediction_contract_and_expanding_fits(config, daily, monkeypatch):
@@ -64,7 +70,7 @@ def test_prediction_contract_and_expanding_fits(config, daily, monkeypatch):
                 for size in (358, 389, 418, 449)
                 for cols in (TREND_FEATURES, CALENDAR_FEATURES, LAG_FEATURES)]
     assert Counter(calls) == Counter(expected)
-    assert list(result) == ['date', 'split', 'y_true', 'pred_trend', 'pred_calendar', 'pred_lags']
+    assert list(result) == ['date', 'split', 'y_true', 'pred_lr_trend', 'pred_lr_calendar', 'pred_lr_lags']
     assert result.groupby('split').size().to_dict() == {'val': 91, 'test': 275}
     assert result['date'].is_unique
     assert_frame_equal(result[['date', 'split', 'y_true']],
@@ -82,7 +88,17 @@ def test_prediction_contract_and_expanding_fits(config, daily, monkeypatch):
         assert dict(zip(group['period'], group['n_days'])) == expected_days
     best = scores.loc[scores['is_best']]
     assert best['model'].nunique() == 1 and len(best) == 4
+    chosen = selection(config)
+    overall = best.loc[best['period'] == 'all'].iloc[0]
+    assert chosen['selected_model'] == f"pred_lr_{overall['model']}"
+    val = saved.loc[saved['split'] == 'val']
+    errors = val[chosen['selected_model']] - val['y_true']
+    assert chosen['val_mae'] == pytest.approx(errors.abs().mean(), abs=1e-9)
+    assert chosen['val_rmse'] == pytest.approx(np.sqrt((errors ** 2).mean()), abs=1e-9)
+    assert chosen['val_mae'] == pytest.approx(overall['mae'], abs=1e-9)
+    assert chosen['val_rmse'] == pytest.approx(overall['rmse'], abs=1e-9)
     assert_frame_equal(result, models.run_models(config))
+    assert chosen == selection(config)
     assert_frame_equal(scores, report(config))
 
 
@@ -90,6 +106,7 @@ def test_test_day_cannot_change_earlier_predictions_or_selection(config, daily):
     prepare(config, daily)
     before = models.run_models(config)
     scores = report(config)
+    chosen = selection(config)
     day = pd.Timestamp('2024-04-12')
     daily.loc[daily['date'] == day, 'daily_sales'] += 50000
     features, _ = prepare(config, daily)
@@ -98,6 +115,7 @@ def test_test_day_cannot_change_earlier_predictions_or_selection(config, daily):
     actual = after.loc[after['date'] <= day].filter(like='pred_')
     assert_frame_equal(previous, actual)
     assert_frame_equal(scores, report(config))
+    assert chosen == selection(config)
     tomorrow = features.loc[features['date'] == day + pd.Timedelta(days=1)].iloc[0]
     assert tomorrow['lag_1'] == daily.loc[daily['date'] == day, 'daily_sales'].item()
 
@@ -108,7 +126,7 @@ def test_linear_trend_clipped_before_scoring(config, daily):
     prepare(config, daily)
     result = models.run_models(config)
     january = result.loc[result['date'].dt.month.eq(1)]
-    np.testing.assert_allclose(january['pred_trend'], [3, 2, 1] + [0] * 28, atol=1e-10)
+    np.testing.assert_allclose(january['pred_lr_trend'], [3, 2, 1] + [0] * 28, atol=1e-10)
     scores = report(config)
     row = scores.loc[(scores['model'] == 'trend') & (scores['period'] == '2024-01')].iloc[0]
     assert row['mae'] == pytest.approx(0, abs=1e-10)
@@ -117,8 +135,8 @@ def test_linear_trend_clipped_before_scoring(config, daily):
 def test_metrics_pool_daily_errors():
     predictions = pd.DataFrame({
         'date': pd.to_datetime(['2024-01-01', '2024-01-02', '2024-02-01']),
-        'split': 'val', 'y_true': 10, 'pred_trend': [10, 10, 16],
-        'pred_calendar': [10, 10, 10], 'pred_lags': [11, 11, 11],
+        'split': 'val', 'y_true': 10, 'pred_lr_trend': [10, 10, 16],
+        'pred_lr_calendar': [10, 10, 10], 'pred_lr_lags': [11, 11, 11],
     })
     scores = models._validation_metrics(predictions).set_index(['model', 'period'])
     for period, mae, rmse in [('2024-01', 0, 0), ('2024-02', 6, 6), ('all', 2, np.sqrt(12))]:
@@ -149,16 +167,21 @@ def output_paths(config):
     paths = config['paths']
     return (
         Path(paths['processed_dir']) / 'predictions.csv',
-        Path(paths['figures_dir']).parent / 'models_validation.csv',
+        Path(paths['reports_dir']) / 'models_validation.csv',
+        Path(paths['processed_dir']) / 'selected_model.json',
     )
 
 
-def test_repeated_publication_replaces_both_results(config, daily):
+def test_repeated_publication_replaces_all_results(config, daily):
     prepare(config, daily)
     original = models.run_models(config)
     original_metrics = report(config)
+    original_choice = selection(config)
     prepare(config, daily.assign(daily_sales=daily['daily_sales'] * 2))
     updated = models.run_models(config)
+    updated_choice = selection(config)
+    for key in ('val_mae', 'val_rmse'):
+        assert updated_choice[key] == pytest.approx(2 * original_choice[key])
     saved = pd.read_csv(output_paths(config)[0], parse_dates=['date'])
     assert_frame_equal(saved, updated, check_dtype=False)
     np.testing.assert_allclose(updated['y_true'], original['y_true'] * 2)
@@ -167,9 +190,9 @@ def test_repeated_publication_replaces_both_results(config, daily):
 
 
 @pytest.mark.parametrize('previous_results', [True, False], ids=['retry', 'first-run'])
-@pytest.mark.parametrize('blocked_csv', ['predictions.csv', 'models_validation.csv'])
+@pytest.mark.parametrize('blocked_file', ['predictions.csv', 'models_validation.csv', 'selected_model.json'])
 def test_replace_failure_preserves_previous_results(config, daily, monkeypatch,
-                                                    previous_results, blocked_csv):
+                                                    previous_results, blocked_file):
     paths = output_paths(config)
     before = {}
     if previous_results:
@@ -182,12 +205,12 @@ def test_replace_failure_preserves_previous_results(config, daily, monkeypatch,
     original_replace = Path.replace
 
     def replace(source, target):
-        if target.name == blocked_csv:
-            raise PermissionError(f'Cannot replace {blocked_csv}')
+        if target.name == blocked_file:
+            raise PermissionError(f'Cannot replace {blocked_file}')
         return original_replace(source, target)
 
     monkeypatch.setattr(Path, 'replace', replace)
-    with pytest.raises(PermissionError, match=blocked_csv):
+    with pytest.raises(PermissionError, match=blocked_file):
         models.run_models(config)
 
     assert {path: path.read_bytes() for path in paths if path.exists()} == before
@@ -218,15 +241,16 @@ def test_write_failure_preserves_previous_results(config, daily, monkeypatch):
 def test_open_report_preserves_previous_predictions_on_windows(config, daily):
     prepare(config, daily)
     models.run_models(config)
-    predictions_path, report_path = output_paths(config)
-    before = [path.read_bytes() for path in (predictions_path, report_path)]
+    paths = output_paths(config)
+    report_path = paths[1]
+    before = [path.read_bytes() for path in paths]
     prepare(config, daily.assign(daily_sales=daily['daily_sales'] * 2))
 
     with report_path.open('rb'):
         with pytest.raises(PermissionError):
             models.run_models(config)
 
-    assert [path.read_bytes() for path in (predictions_path, report_path)] == before
+    assert [path.read_bytes() for path in paths] == before
 
 
 def test_missing_features_file(config):
@@ -253,3 +277,62 @@ def test_invalid_features(config, daily, defect, message):
     frame.to_csv(Path(config['paths']['processed_dir']) / 'features.csv', index=False)
     with pytest.raises(ValueError, match=message):
         models.run_models(config)
+
+
+def test_missing_window_file(config, daily):
+    prepare(config, daily)
+    (Path(config['paths']['processed_dir']) / 'feature_windows.csv').unlink()
+    with pytest.raises(FileNotFoundError, match='feature_windows.csv'):
+        models.run_models(config)
+
+
+@pytest.mark.parametrize('defect', [
+    'column', 'missing_month', 'duplicate', 'window', 'split', 'train_start',
+    'train_end', 'eval_start', 'eval_end', 'invalid_date',
+])
+def test_invalid_window_file_rejected_before_fit(config, daily, monkeypatch, defect):
+    prepare(config, daily)
+    path = Path(config['paths']['processed_dir']) / 'feature_windows.csv'
+    windows = pd.read_csv(path)
+    if defect == 'column':
+        windows = windows.drop(columns='train_end')
+    elif defect == 'missing_month':
+        windows = windows.drop(index=1)
+    elif defect == 'duplicate':
+        windows = pd.concat([windows, windows.iloc[[0]]], ignore_index=True)
+    elif defect == 'window':
+        windows.loc[1, 'window'] = '2024-04'
+    elif defect == 'split':
+        windows.loc[1, 'split'] = 'test'
+    elif defect == 'invalid_date':
+        windows.loc[1, 'train_end'] = '2024-02-31'
+    else:
+        windows.loc[1, defect] = '2024-02-15'
+    windows.to_csv(path, index=False)
+
+    def unexpected_fit(*args, **kwargs):
+        pytest.fail('Training started before window validation')
+
+    monkeypatch.setattr(LinearRegression, 'fit', unexpected_fit)
+    with pytest.raises(ValueError):
+        models.run_models(config)
+    assert not any(path.exists() for path in output_paths(config))
+
+
+@pytest.mark.parametrize('previous_results', [True, False], ids=['retry', 'first-run'])
+def test_json_write_failure_preserves_all_outputs(config, daily, monkeypatch, previous_results):
+    prepare(config, daily)
+    paths = output_paths(config)
+    if previous_results:
+        models.run_models(config)
+        prepare(config, daily.assign(daily_sales=daily['daily_sales'] * 2))
+    before = {path: path.read_bytes() for path in paths if path.exists()}
+
+    def fail_write(obj, fp, **kwargs):
+        fp.write('{"selected_model":')
+        raise OSError('Cannot write selection')
+
+    monkeypatch.setattr(json, 'dump', fail_write)
+    with pytest.raises(OSError, match='Cannot write selection'):
+        models.run_models(config)
+    assert {path: path.read_bytes() for path in paths if path.exists()} == before

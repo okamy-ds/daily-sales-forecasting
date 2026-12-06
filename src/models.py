@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack
 from decimal import Decimal
+import json
 from pathlib import Path
 from shutil import copyfile
 from tempfile import NamedTemporaryFile
@@ -24,6 +25,7 @@ MODEL_FEATURES = {
     'calendar': CALENDAR_FEATURES,
     'lags': LAG_FEATURES,
 }
+PREDICTION_COLUMNS = {model: f'pred_lr_{model}' for model in MODEL_FEATURES}
 
 
 def _load_features(config: dict) -> pd.DataFrame:
@@ -60,6 +62,31 @@ def _load_features(config: dict) -> pd.DataFrame:
     return features
 
 
+def _read_windows(config: dict, features: pd.DataFrame) -> pd.DataFrame:
+    """Прочитать окна этапа 3 и проверить их на соответствие календарю."""
+    path = Path(config['paths']['processed_dir']) / 'feature_windows.csv'
+    if not path.is_file():
+        raise FileNotFoundError(f'Нет {path}. Сначала подготовьте окна этапа 3.')
+    try:
+        windows = pd.read_csv(path, dtype=str)
+    except (pd.errors.EmptyDataError, pd.errors.ParserError) as error:
+        raise ValueError(f'{path}: не удалось прочитать временные окна') from error
+    expected = build_windows(features, config['calendar'])
+    if set(windows.columns) != set(expected.columns):
+        raise ValueError(f'{path}: неверные столбцы временных окон')
+
+    date_fields = ['train_start', 'train_end', 'eval_start', 'eval_end']
+    for column in date_fields:
+        expected[column] = expected[column].dt.strftime('%Y-%m-%d')
+    windows = windows[expected.columns]
+    if len(windows) != len(expected) or not windows.eq(expected).fillna(False).to_numpy().all():
+        raise ValueError(f'{path}: порядок или границы окон не соответствуют календарю')
+
+    for column in date_fields:
+        windows[column] = pd.to_datetime(windows[column], format='%Y-%m-%d')
+    return windows
+
+
 def _predict_window(train: pd.DataFrame, evaluation: pd.DataFrame,
                     feature_names: list[str]) -> np.ndarray:
     model = LinearRegression().fit(train[feature_names], train['daily_sales'])
@@ -79,7 +106,7 @@ def _predict_windows(features: pd.DataFrame, windows: pd.DataFrame) -> pd.DataFr
             columns={'daily_sales': 'y_true'}
         )
         for model, columns in MODEL_FEATURES.items():
-            result[f'pred_{model}'] = _predict_window(train, evaluation, columns)
+            result[PREDICTION_COLUMNS[model]] = _predict_window(train, evaluation, columns)
         predictions.append(result)
     return pd.concat(predictions, ignore_index=True)
 
@@ -92,7 +119,7 @@ def _validation_metrics(val_predictions: pd.DataFrame) -> pd.DataFrame:
     rows = []
     for period, group in periods:
         for model, columns in MODEL_FEATURES.items():
-            errors = group[f'pred_{model}'].to_numpy() - group['y_true'].to_numpy()
+            errors = group[PREDICTION_COLUMNS[model]].to_numpy() - group['y_true'].to_numpy()
             rows.append({
                 'model': model, 'n_features': len(columns), 'period': period,
                 'n_days': len(group), 'mae': np.abs(errors).mean(),
@@ -113,55 +140,73 @@ def _models_within_mae_tolerance(overall: pd.DataFrame) -> pd.DataFrame:
     return overall.loc[mae <= mae.min() + Decimal('0.01')]
 
 
-def _save_results(config: dict, predictions: pd.DataFrame, metrics: pd.DataFrame) -> None:
+def _save_results(config: dict, predictions: pd.DataFrame, metrics: pd.DataFrame,
+                  selected: dict) -> None:
     paths = config['paths']
-    predictions_path = Path(paths['processed_dir']) / 'predictions.csv'
-    report_path = Path(paths['figures_dir']).parent / 'models_validation.csv'
+    processed = Path(paths['processed_dir'])
+    outputs = {
+        processed / 'predictions.csv': predictions,
+        Path(paths['reports_dir']) / 'models_validation.csv': metrics,
+        processed / 'selected_model.json': selected,
+    }
 
     with ExitStack() as cleanup, ExitStack() as backup_cleanup:
         staged = {}
-        for path, table in ((predictions_path, predictions), (report_path, metrics)):
+        for path, payload in outputs.items():
             path.parent.mkdir(parents=True, exist_ok=True)
             with NamedTemporaryFile(mode='w', dir=path.parent, delete=False,
                                     newline='', encoding='utf-8') as stream:
                 temporary = Path(stream.name)
                 cleanup.callback(temporary.unlink, missing_ok=True)
-                table.to_csv(stream, index=False, date_format='%Y-%m-%d')
+                if isinstance(payload, pd.DataFrame):
+                    payload.to_csv(stream, index=False, date_format='%Y-%m-%d')
+                else:
+                    json.dump(payload, stream, indent=2, allow_nan=False)
+                    stream.write('\n')
             staged[path] = temporary
 
-        # При отказе второй замены восстанавливается только первый файл.
-        backup = None
-        if predictions_path.exists():
-            with NamedTemporaryFile(dir=predictions_path.parent, delete=False,
-                                    prefix='predictions-', suffix='.bak') as stream:
+        backups = {}
+        for path in staged:
+            if not path.exists():
+                continue
+            with NamedTemporaryFile(dir=path.parent, delete=False,
+                                    prefix=f'{path.stem}-', suffix='.bak') as stream:
                 backup = Path(stream.name)
                 backup_cleanup.callback(backup.unlink, missing_ok=True)
-            copyfile(predictions_path, backup)
+            copyfile(path, backup)
+            backups[path] = backup
 
-        staged[predictions_path].replace(predictions_path)
+        published = []
         try:
-            staged[report_path].replace(report_path)
+            for path, temporary in staged.items():
+                temporary.replace(path)
+                published.append(path)
         except OSError as publish_error:
-            try:
-                if backup is None:
-                    predictions_path.unlink(missing_ok=True)
-                else:
-                    backup.replace(predictions_path)
-            except OSError as restore_error:
+            failures = []
+            for path in reversed(published):
+                backup = backups.get(path)
+                try:
+                    if backup is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        backup.replace(path)
+                except OSError as restore_error:
+                    recovery = f' Резервная копия: {backup}.' if backup is not None else ''
+                    failures.append(f'{path}: {restore_error}.{recovery}')
+            if failures:
                 backup_cleanup.pop_all()
-                recovery = f' Резервная копия: {backup}.' if backup is not None else ''
+                details = ' '.join(failures)
                 raise OSError(
-                    f'Ошибка публикации {report_path}: {publish_error}. '
-                    f'Не удалось восстановить исходное состояние {predictions_path}.'
-                    f'{recovery}'
-                ) from restore_error
+                    f'Ошибка публикации результатов: {publish_error}. '
+                    f'Не удалось восстановить файлы: {details}'
+                ) from publish_error
             raise
 
 
 def run_models(config: dict) -> pd.DataFrame:
-    """Сохранить прогнозы и метрики валидации, вернуть прогнозы с датами."""
+    """Сохранить прогнозы, метрики и выбор модели, вернуть таблицу прогнозов."""
     features = _load_features(config)
-    windows = build_windows(features, config['calendar'])
+    windows = _read_windows(config, features)
     expected = add_splits(features[['date']], windows)['split']
     invalid = features['split'].isna() | features['split'].ne(expected)
     if invalid.any():
@@ -172,8 +217,14 @@ def run_models(config: dict) -> pd.DataFrame:
     metrics = _validation_metrics(validation)
     winner = _select_best_model(metrics)
     metrics['is_best'] = metrics['model'] == winner
+    score = metrics.loc[metrics['is_best'] & metrics['period'].eq('all')].iloc[0]
+    selected = {
+        'selected_model': PREDICTION_COLUMNS[winner],
+        'val_mae': float(score['mae']),
+        'val_rmse': float(score['rmse']),
+    }
 
     test = _predict_windows(features, windows.loc[windows['split'] == 'test'])
     predictions = pd.concat([validation, test], ignore_index=True)
-    _save_results(config, predictions, metrics)
+    _save_results(config, predictions, metrics, selected)
     return predictions
