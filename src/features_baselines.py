@@ -35,7 +35,7 @@ def build_features(daily: pd.DataFrame, calendar: dict) -> pd.DataFrame:
         raise ValueError('Нужно больше семи дней истории')
 
     df['day_index'] = (df['date'] - df['date'].iloc[0]).dt.days
-    df['day_of_week'] = df['date'].dt.dayofweek  # понедельник = 0
+    df['day_of_week'] = df['date'].dt.day_of_week  # понедельник = 0
     for i in range(7):
         df[f'dow_{i}'] = (df['day_of_week'] == i).astype(int)
 
