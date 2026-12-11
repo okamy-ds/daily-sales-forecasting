@@ -245,7 +245,7 @@ def _plot_predictions(df: pd.DataFrame, pred_cols: list[str],
     ax.legend(loc="upper left", fontsize=8)
     ax.grid(True, alpha=0.3)
     fig.autofmt_xdate()
-    fig.tight_layout()
+    fig.subplots_adjust(left=0.08, right=0.95, top=0.9, bottom=0.2)
     fig.savefig(path, dpi=120)
     plt.close(fig)
 
@@ -266,7 +266,7 @@ def _plot_errors_by_month(df: pd.DataFrame, pred_cols: list[str],
     ax.set_ylabel("MAE, руб.")
     ax.legend(fontsize=8)
     ax.grid(True, axis="y", alpha=0.3)
-    fig.tight_layout()
+    fig.subplots_adjust(left=0.08, right=0.95, top=0.9, bottom=0.15)
     fig.savefig(path, dpi=120)
     plt.close(fig)
 
@@ -287,7 +287,7 @@ def _plot_errors_by_dow(df: pd.DataFrame, pred_cols: list[str],
     ax.set_ylabel("MAE, руб.")
     ax.legend(fontsize=8)
     ax.grid(True, axis="y", alpha=0.3)
-    fig.tight_layout()
+    fig.subplots_adjust(left=0.08, right=0.95, top=0.9, bottom=0.15)
     fig.savefig(path, dpi=120)
     plt.close(fig)
 
@@ -312,7 +312,7 @@ def _plot_residuals(df: pd.DataFrame, pred_col: str, path: Path) -> None:
     axes[1].grid(True, alpha=0.3)
 
     fig.autofmt_xdate()
-    fig.tight_layout()
+    fig.subplots_adjust(left=0.08, right=0.95, top=0.9, bottom=0.2)
     fig.savefig(path, dpi=120)
     plt.close(fig)
 
@@ -342,12 +342,13 @@ def _plot_closures(df: pd.DataFrame, pred_col: str, path: Path) -> None:
             axes[1].text(bar.get_x() + bar.get_width() / 2, value,
                          f"{value:.0f}", ha="center", va="bottom")
 
-    fig.tight_layout()
+    fig.subplots_adjust(left=0.08, right=0.95, top=0.9, bottom=0.15)
     fig.savefig(path, dpi=120)
     plt.close(fig)
 
 
 def _save_figures(df: pd.DataFrame, selected_col: str, config: dict) -> None:
+    plt.close('all')
     p = _paths(config)
     p["figures"].mkdir(parents=True, exist_ok=True)
 
