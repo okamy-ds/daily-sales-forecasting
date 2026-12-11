@@ -61,6 +61,9 @@ def run_etl_eda(config: dict) -> pd.DataFrame:
     )
 
     daily_sales = daily_sales.merge(closures, on='date', how='left')
+    
+    assert daily_sales['is_closed'].notna().all(), "В closures.csv не хватает дат из календаря!"
+
     daily_sales.loc[daily_sales['is_closed'] == 1, 'daily_sales'] = 0.0
     daily_sales.loc[daily_sales['is_closed'] == 1, 'receipt_count'] = 0
     daily_sales.loc[daily_sales['is_closed'] == 1, 'avg_check'] = np.nan
@@ -73,6 +76,11 @@ def run_etl_eda(config: dict) -> pd.DataFrame:
 
     print("Генерация аналитики...")
     
+    train_end = config['calendar']['train_end']
+    eda_df = daily_sales[daily_sales['date'] <= train_end].copy()
+    eda_df['date_dt'] = pd.to_datetime(eda_df['date'])
+    eda_df['day_of_week'] = eda_df['date_dt'].dt.day_name()
+
     cat_sales = items_with_date.groupby('category')['revenue'].sum().reset_index()
     cat_sales.to_csv(processed_dir / 'category_sales.csv', index=False)
 
@@ -86,21 +94,41 @@ def run_etl_eda(config: dict) -> pd.DataFrame:
     ).reset_index()
     weekly.to_csv(processed_dir / 'weekly_sales.csv', index=False)
 
-    plt.figure(figsize=(12, 5))
-   
-    sns.lineplot(data=weekly_df, x='date_dt', y='daily_sales')
-    plt.title('Дневная выручка')
+    fig, ax = plt.subplots(figsize=(12, 5))
+    sns.lineplot(data=eda_df, x='date_dt', y='daily_sales', ax=ax)
+    ax.set_title('Дневная выручка (2023)')
     plt.xticks(rotation=45)
-    plt.tight_layout()
-    plt.savefig(figures_dir / 'daily_sales_plot.png')
-    plt.close()
+    fig.subplots_adjust(left=0.1, right=0.95, top=0.9, bottom=0.2)
+    fig.savefig(figures_dir / 'daily_sales_plot.png')
+    plt.close(fig)
 
-    plt.figure(figsize=(8, 5))
-    sns.barplot(data=cat_sales, x='category', y='revenue')
-    plt.title('Выручка по категориям')
-    plt.tight_layout()
-    plt.savefig(figures_dir / 'category_sales_plot.png')
-    plt.close()
+    fig, ax = plt.subplots(figsize=(12, 5))
+    sns.lineplot(data=eda_df, x='date_dt', y='receipt_count', color='orange', ax=ax)
+    ax.set_title('Количество чеков (2023)')
+    plt.xticks(rotation=45)
+    fig.subplots_adjust(left=0.1, right=0.95, top=0.9, bottom=0.2)
+    fig.savefig(figures_dir / 'receipt_count_plot.png')
+    plt.close(fig)
+
+    fig, ax = plt.subplots(figsize=(10, 5))
+    days_order = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+    sns.barplot(data=eda_df, x='day_of_week', y='daily_sales', order=days_order, estimator=sum, errorbar=None, ax=ax)
+    ax.set_title('Суммарная выручка по дням недели (2023)')
+    fig.subplots_adjust(left=0.1, right=0.95, top=0.9, bottom=0.2)
+    fig.savefig(figures_dir / 'sales_by_day_of_week.png')
+    plt.close(fig)
+
+    fig, ax = plt.subplots(figsize=(8, 5))
+    sns.barplot(data=cat_sales, x='category', y='revenue', ax=ax)
+    ax.set_title('Выручка по категориям')
+    fig.subplots_adjust(left=0.1, right=0.95, top=0.9, bottom=0.2)
+    fig.savefig(figures_dir / 'category_sales_plot.png')
+    plt.close(fig)
+
+    total_sales_2023 = eda_df['daily_sales'].sum()
+    total_receipts_2023 = eda_df['receipt_count'].sum()
+    avg_check_2023 = total_sales_2023 / total_receipts_2023
+    print(f"Средний чек за обучающий период (2023): {avg_check_2023:.2f} руб.")
 
     print("Готово! ETL и EDA завершены.")
     
