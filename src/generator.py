@@ -281,13 +281,13 @@ def generate_daily_receipts_num(
     m_trend = raw_trend / raw_trend.mean()  # с нормированием
 
     m_yearly = 1.0 + 0.08 * np.sin(
-        2 * np.pi * (dates.dayofyear.to_numpy() - 80) / 365.25
+        2 * np.pi * (dates.day_of_year.to_numpy() - 80) / 365.25
     )
 
     # фильтр дня недели
     dow_weights = np.array([0.85, 0.92, 0.95, 0.90, 1.25, 1.35, 1.15])
     dow_weights = dow_weights / dow_weights.mean()
-    m_dow = dow_weights[dates.dayofweek.to_numpy()]
+    m_dow = dow_weights[dates.day_of_week.to_numpy()]
 
     # фильтр зарплаты и аванса покупателей
     m_payday = np.ones(n_days)
@@ -358,7 +358,7 @@ def sample_items_per_receipt(
     n_days = len(dates)
     day_regime = np.zeros(n_days, dtype=int)
 
-    is_weekend = dates.dayofweek.to_numpy() >= 4  # (включая пятницу)
+    is_weekend = dates.day_of_week.to_numpy() >= 4  # (включая пятницу)
     is_pre_closure = np.roll(is_planned_closed, -1)
     is_pre_closure[-1] = 0
 
