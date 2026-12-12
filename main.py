@@ -6,6 +6,7 @@ from src.etl_eda import run_etl_eda
 from src.features_baselines import run_features_baselines
 from src.models import run_models
 from src.evaluation import run_evaluation
+from src.bonus_closures import run_bonus_closures
 
 ROOT_DIR = Path(__file__).resolve().parent
 
@@ -31,6 +32,9 @@ def main() -> None:
 
     print("[5/5] Итоговая оценка метрик и анализ ошибок...")
     run_evaluation(config)
+
+    print("[Доп.] Эксперимент с заранее известными плановыми закрытиями...")
+    run_bonus_closures(config)
 
 
 if __name__ == "__main__":
