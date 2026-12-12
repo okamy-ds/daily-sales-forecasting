@@ -221,4 +221,5 @@ __marimo__/
 
 # Generated heavy datasets & figures
 data/raw/*.csv
-data/processed/*.csv    
+data/processed/*.csv
+data/processed/*.json
